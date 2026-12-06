@@ -3,51 +3,101 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>音效工坊</title>
-<link rel="stylesheet" href="css/style.css">
+<meta name="theme-color" content="#050812">
+<title>音效工坊 · AUDIO FX LAB</title>
+<link rel="stylesheet" href="static/css/style.css">
 </head>
 <body>
-<header>
-  <h1>音效工坊</h1>
-  <div class="status"><span id="stDot" class="dot off"></span><span id="stText">检测中…</span></div>
-</header>
+<div class="ambient" aria-hidden="true">
+  <div class="grid-mesh"></div>
+  <div class="glow glow-a"></div>
+  <div class="glow glow-b"></div>
+  <div class="scanlines"></div>
+</div>
 
-<main>
-  <section id="sessionCard" class="card">
-    <div class="card-title">播放会话</div>
-    <p class="hint">宿主音效只作用于由本插件发起的播放。选一个歌单开始：</p>
-    <div class="row">
-      <select id="plSel"></select>
-      <button id="btnStart" class="primary">播放此歌单</button>
+<div class="shell">
+  <header>
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true"><span></span></div>
+      <div class="brand-text">
+        <h1>音效工坊</h1>
+        <p class="brand-sub">AUDIO FX LAB <span>//</span> SIGNAL PROCESSING</p>
+      </div>
     </div>
-    <div id="nowPlaying" class="now"></div>
-  </section>
-
-  <section id="fxCard" class="card disabled">
-    <div class="card-title">混响</div>
-    <div class="chips" id="chReverb">
-      <button class="chip" data-v="room">房间</button>
-      <button class="chip" data-v="hall">音乐厅</button>
+    <div class="status" aria-live="polite">
+      <span id="stDot" class="dot off"></span><span id="stText">检测中…</span>
     </div>
+  </header>
 
-    <div class="card-title">立体声展宽</div>
-    <div class="chips" id="chWidth">
-      <button class="chip" data-v="subtle">轻微</button>
-      <button class="chip" data-v="wide">宽阔</button>
+  <main>
+    <section id="fxCard" class="card">
+      <div class="card-head">
+        <div class="card-title"><span class="title-bar"></span>音效预设</div>
+        <span class="badge">39 PRESETS</span>
+      </div>
+      <div id="fxGrid"></div>
+      <p id="fxHint" class="hint">选择音效后立即作用于当前播放；未播放时先保存设置，播放后自动生效。</p>
+      <div class="notice">
+        <span class="notice-tag">使用说明</span>
+        <p>预设音效来源于宿主原生能力；自定义音效可编辑十段均衡、混响与展宽。宿主支持时额外开放声像旋转与精确曲线，旧版客户端自动回退为最接近的预设。双击自定义卡片可再次编辑。</p>
+      </div>
+      <div class="row end">
+        <button id="btnNewCustom" class="ghost">+ 新建自定义音效</button>
+        <button id="btnClear" class="ghost" disabled>恢复原声</button>
+      </div>
+    </section>
+  </main>
+
+  <div id="custEditor" class="editor-overlay">
+    <div class="editor-panel">
+      <div class="editor-head">
+        <h2>自定义音效</h2>
+        <button id="custClose" class="x" aria-label="关闭">×</button>
+      </div>
+      <label class="field-label" for="custName">名称</label>
+      <input id="custName" class="field-input" type="text" maxlength="20" placeholder="例如：我的低音">
+      <label class="field-label">十段均衡（dB）</label>
+      <div id="custBands" class="band-list"></div>
+      <div class="field-row">
+        <div>
+          <label class="field-label" for="custReverb">混响</label>
+          <select id="custReverb" class="field-input">
+            <option value="">无</option>
+            <option value="room">房间</option>
+            <option value="hall">大厅</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="custWidth">展宽</label>
+          <select id="custWidth" class="field-input">
+            <option value="">无</option>
+            <option value="subtle">轻微</option>
+            <option value="wide">宽阔</option>
+          </select>
+        </div>
+      </div>
+      <div id="custRotRow" class="field-row">
+        <div>
+          <label class="field-label" for="custRotRate">声像旋转速率（Hz）</label>
+          <input id="custRotRate" class="field-input" type="number" min="0.05" max="2" step="0.01" value="0.16">
+        </div>
+        <div>
+          <label class="field-label" for="custRotDepth">旋转深度</label>
+          <input id="custRotDepth" class="field-input" type="number" min="0" max="1" step="0.05" value="0.9">
+        </div>
+      </div>
+      <p id="custBandsRef" class="hint"></p>
+      <div class="row end">
+        <button id="custDelete" class="ghost danger">删除</button>
+        <button id="custSave" class="primary">保存并应用</button>
+      </div>
     </div>
+  </div>
 
-    <div class="card-title">均衡器</div>
-    <div class="chips" id="chEq"><span class="hint">等待宿主返回可用预设…</span></div>
+  <footer>HOST AUDIO ENGINE <span>·</span> 39 SIGNAL PROFILES <span>·</span> 7 CATEGORIES</footer>
+</div>
 
-    <p class="warn">提示：混响/展宽会自动留出增益余量，输出音量可能略降。</p>
-    <div class="row end">
-      <button id="btnClear" class="ghost">全部关闭</button>
-    </div>
-  </section>
-
-  <div id="toast"></div>
-</main>
-
+<div id="toast"></div>
 <script src="js/app.js"></script>
 </body>
 </html>

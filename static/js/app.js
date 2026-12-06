@@ -1,18 +1,21 @@
 (function () {
   'use strict';
 
+  var FxMap = require('./fx-map.js');
+
   var $ = function (id) { return document.getElementById(id); };
   var sp = window.SongloftPlugin || {};
   var player = sp.player || null;
   var host = sp.host || null;
 
   var state = {
-    cap: false,          // 宿主支持 player.audioEffects
+    cap: false,
     playbackId: null,
-    supported: {},
-    selected: { equalizer: null, reverb: null, stereoWidth: null },
-    playing: false,
+    selected: null,      // 音效 id，null = 原声；'c:xxx' = 自定义音效
+    supported: {},       // 宿主 getAudioEffects().supported
+    customs: [],         // 自定义音效定义列表
     busy: false,
+    bootstrapped: false,
   };
 
   // ---------- 工具 ----------
@@ -58,8 +61,7 @@
   // ---------- 能力检测 ----------
   function detect() {
     if (!player || !player.getAudioEffects || !host || !host.getInfo) {
-      setStatus('err', '当前客户端不支持宿主音效');
-      $('sessionCard').classList.add('disabled');
+      setStatus('err', '当前客户端不支持宿主音效接口');
       return Promise.resolve(false);
     }
     return host.getInfo().then(function (info) {
@@ -69,12 +71,10 @@
         setStatus('ok', '已连接 ' + (info.platform || '') + ' ' + (info.version || ''));
         return true;
       }
-      setStatus('err', '客户端版本过旧，无音效能力');
-      $('sessionCard').classList.add('disabled');
+      setStatus('err', '客户端版本较低，未开放音效接口');
       return false;
     }).catch(function () {
-      setStatus('err', '宿主桥接不可用');
-      $('sessionCard').classList.add('disabled');
+      setStatus('err', '宿主接口暂不可用');
       return false;
     });
   }
@@ -84,154 +84,347 @@
     if (!state.cap) return Promise.resolve();
     return player.getAudioEffects().then(function (r) {
       r = r || {};
-      var had = !!state.playbackId;
       state.playbackId = r.playbackId || null;
       state.supported = r.supported || {};
-      if (r.applied) {
-        state.selected.equalizer = (r.applied.equalizer && r.applied.equalizer.preset) || null;
-        state.selected.reverb = (r.applied.reverb && r.applied.reverb.preset) || null;
-        state.selected.stereoWidth = (r.applied.stereoWidth && r.applied.stereoWidth.preset) || null;
-      } else if (had && state.playbackId) {
-        // 会话还在但音效被宿主清掉（如手动切了宿主EQ）——不猜，重置UI为关
-        state.selected.equalizer = state.selected.reverb = state.selected.stereoWidth = null;
-      }
-      renderFx();
+      var id = FxMap.fromEffects(r.applied);
+      var hadApplied = state.bootstrapped && state.selected !== null;
+      if (id) state.selected = id;
+      else if ((r.applied === null || r.applied === undefined) && state.bootstrapped && hadApplied) state.selected = null;
+      state.bootstrapped = true;
+      updateUi();
+      // 拿到播放会话、宿主未应用音效、本地有偏好：自动恢复
+      if (state.playbackId && !id && state.selected) return applyFx(true);
     }).catch(function () { /* 未播放时可能报错，忽略 */ });
   }
 
-  // 播放刚启动时 supported 可能未就绪，轮询补齐
-  function waitSupported(times) {
-    times = times || 8;
-    var need = !state.supported.reverb && !state.supported.stereoWidth && !state.supported.equalizer;
-    if (!need || times <= 0) return Promise.resolve();
-    return delay(600).then(refreshSession).then(function () { return waitSupported(times - 1); });
-  }
-
-  function startPlaylist(id) {
-    if (!player.playPlaylistById) { toast('当前客户端不支持插件发起播放'); return; }
-    state.busy = true;
-    player.playPlaylistById(Number(id)).then(function () {
-      return delay(800);
-    }).then(refreshSession).then(waitSupported).then(function () {
-      if (!state.playbackId) toast('未获得音效会话，请确认客户端在播放');
-      else { $('fxCard').classList.remove('disabled'); toast('会话已建立，可应用音效'); }
-    }).catch(function (e) {
-      toast('启动播放失败：' + (e && e.message || e));
-    }).finally(function () { state.busy = false; });
+  function waitSession(times) {
+    times = times || 10;
+    if (state.playbackId || times <= 0) return Promise.resolve();
+    return delay(600).then(refreshSession).then(function () { return waitSession(times - 1); });
   }
 
   // ---------- 应用音效 ----------
-  function buildEffects() {
+  function applyFx(silent) {
+    if (!state.playbackId) {
+      // 未播放时只持久化偏好，拿到会话后由 refreshSession 自动应用
+      savePrefs();
+      if (!silent) toast('已保存设置，播放歌曲后自动生效');
+      return Promise.resolve();
+    }
     var eff = {};
-    if (state.selected.equalizer) eff.equalizer = { preset: state.selected.equalizer };
-    if (state.selected.reverb) eff.reverb = { preset: state.selected.reverb };
-    if (state.selected.stereoWidth) eff.stereoWidth = { preset: state.selected.stereoWidth };
-    return eff;
-  }
-
-  function applyFx() {
-    if (!state.playbackId) { toast('还没有播放会话，先点「播放此歌单」'); return Promise.resolve(); }
-    var eff = buildEffects();
+    if (state.selected) {
+      if (FxMap.isCustom(state.selected)) {
+        var def = findCustom(state.selected.slice(2));
+        eff = def ? FxMap.customToEffects(def, state.supported) || {} : {};
+      } else {
+        eff = FxMap.toEffects(state.selected, state.supported) || {};
+      }
+    }
     var keys = Object.keys(eff);
     var p;
     if (!keys.length) {
       p = player.clearAudioEffects({ playbackId: state.playbackId }).then(function () {
-        toast('已关闭全部插件音效');
+        if (!silent) toast('已恢复原始音效');
       });
     } else {
       p = player.applyAudioEffects({ playbackId: state.playbackId, effects: eff }).then(function () {
-        toast('音效已应用');
+        if (!silent) toast(state.selected ? ('已启用：' + effectName(state.selected)) : '已应用');
       });
     }
     return p.catch(function (e) {
       toast('应用失败：' + (e && e.message || String(e)));
-      return refreshSession(); // 失败保留上一组，回读真实状态
+      return refreshSession();
     }).then(savePrefs);
   }
 
-  function toggle(kind, value) {
+  // ---------- 自定义音效 ----------
+  function findCustom(id) {
+    for (var i = 0; i < state.customs.length; i++) {
+      if (state.customs[i].id === id) return state.customs[i];
+    }
+    return null;
+  }
+  function effectName(id) {
+    if (!id) return '';
+    if (FxMap.isCustom(id)) {
+      var def = findCustom(id.slice(2));
+      return def ? def.name : '自定义';
+    }
+    return FxMap.EFFECTS[id] ? FxMap.EFFECTS[id].name : '';
+  }
+  function validId(id) {
+    return id === null || !!FxMap.EFFECTS[id] ||
+      (FxMap.isCustom(id) && !!findCustom(id.slice(2)));
+  }
+
+  function loadCustoms() {
+    var raw = null;
+    try { raw = localStorage.getItem('audiofx_customs'); } catch (e) {}
+    if (!raw) return;
+    try {
+      var arr = JSON.parse(raw);
+      if (Array.isArray(arr)) state.customs = arr.map(FxMap.normalizeCustom).filter(Boolean);
+    } catch (e) {}
+  }
+  function saveCustoms() {
+    try { localStorage.setItem('audiofx_customs', JSON.stringify(state.customs)); } catch (e) {}
+    api('/api/prefs', { method: 'POST', body: { prefs: { effect: state.selected, customs: state.customs } } })
+      .catch(function () {});
+  }
+
+  function selectFx(id) {
     if (state.busy) return;
-    state.selected[kind] = state.selected[kind] === value ? null : value;
-    renderFx();
+    if (!validId(id)) return;
+    state.selected = state.selected === id ? null : id;
+    updateUi();
     applyFx();
   }
 
   // ---------- 渲染 ----------
-  var LABELS = {
-    reverb: { room: '房间', hall: '音乐厅' },
-    stereoWidth: { subtle: '轻微', wide: '宽阔' },
-  };
-
-  function renderChips(containerId, presets, kind) {
-    var box = $(containerId);
-    if (!presets || !presets.length) {
-      box.innerHTML = '<span class="hint">当前输出不支持该效果</span>';
-      return;
-    }
+  function renderGrid() {
+    var box = $('fxGrid');
     box.innerHTML = '';
-    presets.forEach(function (v) {
-      var b = document.createElement('button');
-      b.className = 'chip' + (state.selected[kind] === v ? ' on' : '');
-      b.textContent = LABELS[kind] && LABELS[kind][v] ? LABELS[kind][v] : v;
-      b.onclick = function () { toggle(kind, v); };
-      box.appendChild(b);
+    FxMap.CATEGORIES.forEach(function (cat) {
+      var ids = FxMap.byCategory(cat.id);
+      if (!ids.length) return;
+      var section = document.createElement('div');
+      section.className = 'fx-section';
+      var head = document.createElement('div');
+      head.className = 'fx-section-head';
+      var title = document.createElement('span');
+      title.className = 'fx-section-title';
+      title.textContent = cat.name;
+      var sub = document.createElement('span');
+      sub.className = 'fx-section-sub';
+      sub.textContent = cat.sub;
+      head.appendChild(title);
+      head.appendChild(sub);
+      section.appendChild(head);
+      var grid = document.createElement('div');
+      grid.className = 'fx-grid';
+      ids.forEach(function (id) {
+        var f = FxMap.EFFECTS[id];
+        var b = document.createElement('button');
+        b.className = 'fx' + (state.selected === id ? ' on' : '');
+        b.setAttribute('data-id', id);
+        var name = document.createElement('span');
+        name.className = 'fx-name';
+        name.textContent = f.name;
+        var desc = document.createElement('span');
+        desc.className = 'fx-desc';
+        desc.textContent = f.desc;
+        b.appendChild(name);
+        b.appendChild(desc);
+        b.onclick = function () { selectFx(id); };
+        grid.appendChild(b);
+      });
+      section.appendChild(grid);
+      box.appendChild(section);
     });
+    // 自定义音效分组
+    if (state.customs.length) {
+      var customSection = document.createElement('div');
+      customSection.className = 'fx-section';
+      var customHead = document.createElement('div');
+      customHead.className = 'fx-section-head';
+      var ct = document.createElement('span');
+      ct.className = 'fx-section-title';
+      ct.textContent = '自定义音效';
+      var cs = document.createElement('span');
+      cs.className = 'fx-section-sub';
+      cs.textContent = 'CUSTOM';
+      customHead.appendChild(ct);
+      customHead.appendChild(cs);
+      customSection.appendChild(customHead);
+      var customGrid = document.createElement('div');
+      customGrid.className = 'fx-grid';
+      state.customs.forEach(function (def) {
+        var id = FxMap.customId(def.id);
+        var b = document.createElement('button');
+        b.className = 'fx custom' + (state.selected === id ? ' on' : '');
+        b.setAttribute('data-id', id);
+        var name = document.createElement('span');
+        name.className = 'fx-name';
+        name.textContent = def.name;
+        var desc = document.createElement('span');
+        desc.className = 'fx-desc';
+        desc.textContent = '自定义曲线 · 可编辑';
+        b.appendChild(name);
+        b.appendChild(desc);
+        b.onclick = function () { selectFx(id); };
+        customGrid.appendChild(b);
+      });
+      customSection.appendChild(customGrid);
+      box.appendChild(customSection);
+    }
   }
 
-  function renderFx() {
-    var any = !!state.playbackId;
-    $('fxCard').classList.toggle('disabled', !any);
-    renderChips('chReverb', (state.supported.reverb || {}).presets, 'reverb');
-    renderChips('chWidth', (state.supported.stereoWidth || {}).presets, 'stereoWidth');
-    renderChips('chEq', (state.supported.equalizer || {}).presets, 'equalizer');
-  }
-
-  function renderNow(song, isPlaying) {
-    state.playing = !!isPlaying;
-    $('nowPlaying').textContent = song
-      ? ((isPlaying ? '正在播放：' : '已暂停：') + (song.artist ? song.artist + ' - ' : '') + (song.title || ''))
-      : (isPlaying ? '正在播放' : '未在播放');
+  function updateUi() {
+    renderGrid();
+    $('btnClear').disabled = !state.selected;
+    if (!state.selected) {
+      $('fxHint').textContent = '选择音效后立即作用于当前播放；未播放时先保存设置，播放后自动生效。';
+    } else if (FxMap.isCustom(state.selected)) {
+      var def = findCustom(state.selected.slice(2));
+      $('fxHint').textContent = def
+        ? '自定义音效：' + def.name + (state.supported.equalizer && state.supported.equalizer.bands
+          ? '（精确十段曲线已启用）' : '（宿主暂不支持自定义曲线，已按最接近的预设生效）')
+        : '';
+    } else {
+      $('fxHint').textContent = FxMap.EFFECTS[state.selected].hint;
+    }
   }
 
   // ---------- 偏好 ----------
   function savePrefs() {
-    var p = state.selected;
-    try { localStorage.setItem('audiofx_prefs', JSON.stringify(p)); } catch (e) {}
-    api('/api/prefs', { method: 'POST', body: { prefs: p } }).catch(function () {});
+    try { localStorage.setItem('audiofx_prefs', JSON.stringify({ effect: state.selected })); } catch (e) {}
+    api('/api/prefs', { method: 'POST', body: { prefs: { effect: state.selected, customs: state.customs } } })
+      .catch(function () {});
   }
 
   function loadPrefs() {
     var raw = null;
     try { raw = localStorage.getItem('audiofx_prefs'); } catch (e) {}
-    if (raw) { try { state.selected = JSON.parse(raw); } catch (e) {} return; }
-    api('/api/prefs').then(function (d) {
-      if (d && d.prefs) {
-        state.selected = d.prefs;
-        renderFx();
+    var apply = function (p) {
+      p = p || {};
+      if (Array.isArray(p.customs)) {
+        state.customs = p.customs.map(FxMap.normalizeCustom).filter(Boolean);
       }
+      state.selected = FxMap.isCustom(p.effect) && findCustom(p.effect.slice(2))
+        ? p.effect : FxMap.legacyToId(p);
+      updateUi();
+    };
+    var local = null;
+    if (raw) { try { local = JSON.parse(raw); } catch (e) {} }
+    var localCustoms = null;
+    try {
+      var cr = localStorage.getItem('audiofx_customs');
+      if (cr) localCustoms = JSON.parse(cr);
+    } catch (e) {}
+    if (localCustoms) state.customs = localCustoms.map(FxMap.normalizeCustom).filter(Boolean);
+    if (local) { apply(local); return; }
+    api('/api/prefs').then(function (d) {
+      if (d && d.prefs) apply(d.prefs);
     }).catch(function () {});
+  }
+
+  // ---------- 自定义音效编辑器 ----------
+  var editing = null; // 正在编辑的自定义 id（空 = 新建）
+
+  function openEditor(id) {
+    var def = id ? findCustom(id) : null;
+    editing = def ? def.id : null;
+    var bands = def ? def.bands.slice() : [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    var nameInput = $('custName');
+    nameInput.value = def ? def.name : '';
+    var hostFreqs = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+    var wrap = $('custBands');
+    wrap.innerHTML = '';
+    bands.forEach(function (gain, i) {
+      var row = document.createElement('div');
+      row.className = 'band-row';
+      var label = document.createElement('span');
+      label.className = 'band-label';
+      label.textContent = hostFreqs[i] >= 1000 ? (hostFreqs[i] / 1000) + 'k' : String(hostFreqs[i]);
+      var slider = document.createElement('input');
+      slider.type = 'range';
+      slider.min = '-12';
+      slider.max = '12';
+      slider.step = '0.5';
+      slider.value = String(gain);
+      slider.className = 'band-slider';
+      slider.oninput = function () {
+        bands[i] = Number(slider.value);
+        val.textContent = (bands[i] > 0 ? '+' : '') + bands[i];
+      };
+      var val = document.createElement('span');
+      val.className = 'band-val';
+      val.textContent = (gain > 0 ? '+' : '') + gain;
+      row.appendChild(label);
+      row.appendChild(slider);
+      row.appendChild(val);
+      wrap.appendChild(row);
+    });
+    $('custReverb').value = def && def.reverb || '';
+    $('custWidth').value = def && def.width || '';
+    var hasRot = !!(state.supported && state.supported.rotation);
+    $('custRotRate').value = def && def.rotation ? String(def.rotation.rateHz) : '0.16';
+    $('custRotDepth').value = def && def.rotation ? String(def.rotation.depth) : '0.9';
+    $('custRotRow').style.display = hasRot ? '' : 'none';
+    $('custEditor').classList.add('show');
+    $('custBandsRef').textContent = hasRot
+      ? '宿主支持自定义十段均衡与声像旋转，参数将精确下发。'
+      : '当前客户端仅支持均衡预设，保存后按最接近的预设生效；升级客户端后可精确还原。';
+  }
+
+  function closeEditor() {
+    $('custEditor').classList.remove('show');
+    editing = null;
+  }
+
+  function saveEditor() {
+    var name = ($('custName').value || '').trim().slice(0, 20) || '自定义音效';
+    var bands = [];
+    var rows = $('custBands').children;
+    for (var i = 0; i < rows.length; i++) {
+      var slider = rows[i].children[1];
+      bands.push(Number(slider.value));
+    }
+    var def = {
+      id: editing || ('u' + Date.now().toString(36)),
+      name: name, bands: bands,
+      reverb: $('custReverb').value || null,
+      width: $('custWidth').value || null,
+      rotation: state.supported && state.supported.rotation
+        ? { rateHz: Number($('custRotRate').value), depth: Number($('custRotDepth').value) }
+        : null,
+    };
+    def = FxMap.normalizeCustom(def);
+    if (!def) { toast('参数无效，请检查均衡数值'); return; }
+    var idx = -1;
+    for (var j = 0; j < state.customs.length; j++) {
+      if (state.customs[j].id === def.id) { idx = j; break; }
+    }
+    if (idx >= 0) state.customs[idx] = def;
+    else state.customs.push(def);
+    state.selected = FxMap.customId(def.id);
+    saveCustoms();
+    closeEditor();
+    updateUi();
+    applyFx();
+    toast('已保存自定义音效：' + def.name);
+  }
+
+  function deleteCustom() {
+    if (!editing) { closeEditor(); return; }
+    var id = FxMap.customId(editing);
+    state.customs = state.customs.filter(function (d) { return d.id !== editing; });
+    if (state.selected === id) state.selected = null;
+    saveCustoms();
+    closeEditor();
+    updateUi();
+    if (state.selected === null) applyFx();
+    toast('已删除自定义音效');
   }
 
   // ---------- 事件 ----------
   function bind() {
-    $('btnStart').onclick = function () {
-      var v = $('plSel').value;
-      if (!v) { toast('先选一个歌单'); return; }
-      startPlaylist(v);
-    };
-    $('btnClear').onclick = function () {
-      state.selected.equalizer = state.selected.reverb = state.selected.stereoWidth = null;
-      renderFx();
-      applyFx();
+    $('btnClear').onclick = function () { selectFx(null); };
+    $('btnNewCustom').onclick = function () { openEditor(null); };
+    $('custClose').onclick = closeEditor;
+    $('custSave').onclick = saveEditor;
+    $('custDelete').onclick = deleteCustom;
+    // 编辑已有自定义音效：双击卡片
+    $('fxGrid').ondblclick = function (e) {
+      var target = e && e.target;
+      while (target && target.getAttribute && !target.getAttribute('data-id')) target = target.parentNode;
+      var id = target && target.getAttribute && target.getAttribute('data-id');
+      if (id && FxMap.isCustom(id)) openEditor(id.slice(2));
     };
     if (player.onStateChange) {
       player.onStateChange(function (s) {
         s = s || {};
-        renderNow(s.current_song, s.is_playing);
-        // 播放中但还没拿到会话（如宿主重启）：补取一次
-        if (s.is_playing && !state.playbackId) {
-          refreshSession().then(waitSupported);
-        }
+        if (s.is_playing && !state.playbackId) refreshSession().then(waitSession);
       });
     }
   }
@@ -242,23 +435,9 @@
     detect().then(function (ok) {
       if (!ok) return;
       bind();
-      renderFx();
-      // 拉歌单
-      api('/api/playlists').then(function (d) {
-        var sel = $('plSel');
-        sel.innerHTML = '<option value="">选择歌单…</option>';
-        (d.items || []).forEach(function (p) {
-          var o = document.createElement('option');
-          o.value = p.id;
-          o.textContent = p.name + '（' + p.count + '首）';
-          sel.appendChild(o);
-        });
-      }).catch(function (e) { toast('歌单加载失败：' + e.message); });
-      // 若已有本插件会话（页面刷新），直接恢复
-      return player.getState ? player.getState().then(function (s) {
-        if (s && s.current_song) renderNow(s.current_song, s.is_playing);
-        return refreshSession();
-      }).catch(function () {}) : refreshSession();
+      renderGrid();
+      updateUi();
+      return refreshSession().then(waitSession);
     });
   }
 

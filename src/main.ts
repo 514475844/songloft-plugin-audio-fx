@@ -1,8 +1,7 @@
 /// <reference types="@songloft/plugin-sdk" />
 
-// 音效工坊后端：只干两件事
-// 1. 列歌单（前端要挑一个歌单发起宿主播放会话）
-// 2. 存/取用户音效偏好（换设备/重装后记忆预设）
+// 音效工坊后端：只干一件事——存/取用户音效偏好（换设备后记忆上次音效）。
+// 插件不再发起播放：直接借用宿主当前播放会话。
 // 真正的音效应用在插件前端页面里调 window.SongloftPlugin.player 完成
 //（宿主音效是客户端能力，服务端不参与）。
 
@@ -25,19 +24,6 @@ async function callHostAPI<T = unknown>(method: string, path: string, body?: unk
   }
   return (await resp.json()) as T;
 }
-
-router.get('/api/playlists', async () => {
-  try {
-    const d = await callHostAPI<any>('GET', '/api/v1/playlists?limit=500');
-    const ps = (d?.playlists || d || []) as any[];
-    const items = ps
-      .filter((p: any) => p && p.id)
-      .map((p: any) => ({ id: p.id, name: p.name, count: p.count ?? p.song_count ?? 0 }));
-    return jsonResponse({ ok: true, items });
-  } catch (e: any) {
-    return jsonResponse({ ok: false, error: e?.message || String(e) }, 500);
-  }
-});
 
 router.get('/api/prefs', async () => {
   const raw = await songloft.storage.get('prefs');

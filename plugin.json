@@ -1,8 +1,8 @@
 {
   "$schema": "https://raw.githubusercontent.com/songloft-org/plugin-toolchain/main/schemas/plugin.schema.json",
   "name": "音效工坊",
-  "version": "2026.11.22.1",
-  "description": "给正在播放的歌加混响、立体声展宽和均衡器。音效由宿主播放器统一处理，安卓与网页端通用，偏好自动记忆。",
+  "version": "2026.12.07.3",
+  "description": "39 种预设音效分 7 类，另可自建十段均衡音效；未播放时也能选，播放后自动生效。宿主支持时启用精确曲线与声像旋转。",
   "author": "514475844",
   "homepage": "https://github.com/514475844/songloft-plugin-audio-fx",
   "license": "Apache-2.0",
@@ -11,11 +11,10 @@
   "main": "main.js",
   "minHostVersion": "2.0.0",
   "permissions": [
-    "storage",
-    "playlists.read"
+    "storage"
   ],
   "updateUrl": "https://raw.githubusercontent.com/514475844/songloft-plugin-audio-fx/main/plugin.json",
-  "download_url": "https://github.com/514475844/songloft-plugin-audio-fx/releases/download/v2026.11.22.1/audio-fx.jsplugin.zip",
-  "entryHash": "927c7e04d65a523a9c5a1de24d6b2c415cd2e0f0df5cd3b758aad36193126e22",
-  "zipHash": "88e158d2825f4d71a1e8f36306af6382c6fa2a7f0cdcbfd25274b45628f62a43"
+  "download_url": "https://github.com/514475844/songloft-plugin-audio-fx/releases/download/v2026.12.07.3/audio-fx.jsplugin.zip",
+  "entryHash": "48370538ad227f303f5e7b4674e30092ec2bb4a4af119267bf6d5f527ad78c08",
+  "zipHash": "8c6aa6af7dd891c9c106f4427545ef5030266d2c8762e0ab178f80d80413b7b6"
 }
