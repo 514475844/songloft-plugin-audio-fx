@@ -369,3 +369,13 @@ footer span { color: rgba(62, 230, 255, .45); margin: 0 4px; }
 ::-webkit-scrollbar { width: 6px; }
 ::-webkit-scrollbar-thumb { background: rgba(90, 170, 255, .3); border-radius: 3px; }
 ::-webkit-scrollbar-track { background: transparent; }
+
+/* ---------- 宽屏自适应（桌面端） ---------- */
+@media (min-width: 700px) {
+  .shell { max-width: 980px; }
+  .fx-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (min-width: 1080px) {
+  .shell { max-width: 1120px; }
+  .fx-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+}
