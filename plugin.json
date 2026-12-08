@@ -14,7 +14,7 @@
     "storage"
   ],
   "updateUrl": "https://raw.githubusercontent.com/514475844/songloft-plugin-audio-fx/main/plugin.json",
-  "download_url": "https://github.com/514475844/songloft-plugin-audio-fx/releases/download/v2026.12.07.3/v2026.12.08.1/v2026.12.08.2/audio-fx.jsplugin.zip",
+  "download_url": "https://github.com/514475844/songloft-plugin-audio-fx/releases/download/v2026.12.08.2/audio-fx.jsplugin.zip",
   "entryHash": "220a36529989c5132cb0db458c8cbe6399e1bc7af0acafe5a8e7f3848d307a5e",
   "zipHash": "c23f3f71445d6d89134102f46989d41e8f0a454d5ad601724b5502c3ee87f316"
 }
