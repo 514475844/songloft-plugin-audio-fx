@@ -16,6 +16,7 @@
     customs: [],         // 自定义音效定义列表
     busy: false,
     bootstrapped: false,
+    pending: false,      // 未播放时先选好、等会话出现再应用
   };
 
   // ---------- 工具 ----------
@@ -88,8 +89,12 @@
       state.supported = r.supported || {};
       var id = FxMap.fromEffects(r.applied);
       var hadApplied = state.bootstrapped && state.selected !== null;
-      if (id) state.selected = id;
-      else if ((r.applied === null || r.applied === undefined) && state.bootstrapped && hadApplied) state.selected = null;
+      if (id) {
+        state.selected = id;
+        state.pending = false;
+      } else if ((r.applied === null || r.applied === undefined) && state.bootstrapped && hadApplied && !state.pending) {
+        state.selected = null;
+      }
       state.bootstrapped = true;
       updateUi();
       // 拿到播放会话、宿主未应用音效、本地有偏好：自动恢复
@@ -107,6 +112,7 @@
   function applyFx(silent) {
     if (!state.playbackId) {
       // 未播放时只持久化偏好，拿到会话后由 refreshSession 自动应用
+      state.pending = !!state.selected;
       savePrefs();
       if (!silent) toast('已保存设置，播放歌曲后自动生效');
       return Promise.resolve();
@@ -124,15 +130,20 @@
     var p;
     if (!keys.length) {
       p = player.clearAudioEffects({ playbackId: state.playbackId }).then(function () {
+        state.pending = false;
         if (!silent) toast('已恢复原始音效');
       });
     } else {
       p = player.applyAudioEffects({ playbackId: state.playbackId, effects: eff }).then(function () {
+        state.pending = false;
         if (!silent) toast(state.selected ? ('已启用：' + effectName(state.selected)) : '已应用');
       });
     }
     return p.catch(function (e) {
       toast('应用失败：' + (e && e.message || String(e)));
+      // 失败后撤销本次选择并回读宿主真实状态，避免 refreshSession 反复重试
+      state.pending = false;
+      state.selected = null;
       return refreshSession();
     }).then(savePrefs);
   }
@@ -260,6 +271,11 @@
   }
 
   function updateUi() {
+    if (!state.cap) {
+      $('fxGrid').innerHTML = '';
+      $('btnClear').disabled = true;
+      return;
+    }
     renderGrid();
     $('btnClear').disabled = !state.selected;
     if (!state.selected) {

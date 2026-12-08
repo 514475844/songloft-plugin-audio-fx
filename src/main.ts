@@ -9,22 +9,6 @@ import { jsonResponse, createRouter } from '@songloft/plugin-sdk';
 
 const router = createRouter();
 
-async function callHostAPI<T = unknown>(method: string, path: string, body?: unknown): Promise<T> {
-  const host = await songloft.plugin.getHostUrl();
-  const token = await songloft.plugin.getToken();
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${token}`,
-    'Content-Type': 'application/json',
-  };
-  const payload = body === undefined ? undefined : JSON.stringify(body);
-  const resp = await fetch(host + path, { method, headers, body: payload });
-  if (!resp.ok) {
-    const t = await resp.text().catch(() => '');
-    throw new Error(`宿主接口错误 ${resp.status}: ${t.slice(0, 200)}`);
-  }
-  return (await resp.json()) as T;
-}
-
 router.get('/api/prefs', async () => {
   const raw = await songloft.storage.get('prefs');
   let prefs = null;
@@ -35,7 +19,12 @@ router.get('/api/prefs', async () => {
 router.post('/api/prefs', async (req: any) => {
   try {
     const body = JSON.parse(req.body || '{}');
-    await songloft.storage.set('prefs', JSON.stringify(body.prefs ?? {}));
+    const prefs = body.prefs;
+    // 只接受白名单字段，避免把无关数据塞进偏好存储
+    await songloft.storage.set('prefs', JSON.stringify({
+      effect: typeof prefs?.effect === 'string' ? prefs.effect.slice(0, 80) : null,
+      customs: Array.isArray(prefs?.customs) ? prefs.customs.slice(0, 50) : [],
+    }));
     return jsonResponse({ ok: true });
   } catch (e: any) {
     return jsonResponse({ ok: false, error: e?.message || String(e) }, 400);

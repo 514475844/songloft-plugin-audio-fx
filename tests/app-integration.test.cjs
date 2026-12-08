@@ -54,6 +54,7 @@ function allFx(els) {
 }
 
 function setup({ playing = true, applied = null, applyFail = false, hostCaps = ['player.audioEffects'], prefs = null, supported = {}, customs = null } = {}) {
+  let currentPlaying = playing;
   const els = {};
   ['toast', 'stDot', 'stText', 'fxCard', 'fxGrid', 'fxHint', 'btnClear', 'nowPlaying',
     'btnNewCustom', 'custEditor', 'custName', 'custBands', 'custReverb', 'custWidth',
@@ -68,7 +69,7 @@ function setup({ playing = true, applied = null, applyFail = false, hostCaps = [
   const calls = { apply: [], clear: [], prefPost: [], fetch: [] };
 
   const player = {
-    getAudioEffects: () => Promise.resolve({ playbackId: playing ? 'p1' : null, supported, applied }),
+    getAudioEffects: () => Promise.resolve({ playbackId: currentPlaying ? 'p1' : null, supported, applied }),
     applyAudioEffects: (arg) => {
       calls.apply.push(arg);
       if (applyFail) return Promise.reject(new Error('native rejected'));
@@ -80,7 +81,7 @@ function setup({ playing = true, applied = null, applyFail = false, hostCaps = [
       applied = null;
       return Promise.resolve({ ok: true });
     },
-    getState: () => Promise.resolve({ current_song: { title: '测试曲', artist: '歌手' }, is_playing: playing }),
+    getState: () => Promise.resolve({ current_song: { title: '测试曲', artist: '歌手' }, is_playing: currentPlaying }),
     onStateChange: (cb) => { player._cb = cb; },
   };
   const host = { getInfo: () => Promise.resolve({ capabilities: hostCaps, platform: 'android', version: '1' }) };
@@ -137,7 +138,8 @@ function setup({ playing = true, applied = null, applyFail = false, hostCaps = [
   };
   const cleanup = () => { timers.clear(); };
 
-  return { els, calls, player, sandbox, localStorageData, flush, cleanup, getApplied: () => applied };
+  return { els, calls, player, sandbox, localStorageData, flush, cleanup,
+    setPlaying: (v) => { currentPlaying = v; }, getApplied: () => applied };
 }
 
 test('启动后渲染 39 个音效按钮，按 7 个分类分组', async () => {
@@ -285,4 +287,32 @@ test('旋转音效：宿主支持时下发真实旋转参数，并写入偏好�
   const eff = JSON.parse(JSON.stringify(ctx.calls.apply[0].effects));
   assert.deepEqual(eff.rotation, { rateHz: 0.16, depth: 1 }, '应下发真实声像旋转');
   assert.deepEqual(ctx.calls.prefPost[0], { effect: 'rotate', customs: [] });
+});
+
+test('未播放时选音效，之后开始播放应自动应用', async () => {
+  const ctx = setup({ playing: false });
+  await ctx.flush();
+  findFx(ctx.els, 'd3').onclick();
+  await ctx.flush();
+  assert.equal(ctx.calls.apply.length, 0, '未播放不该下发');
+  ctx.setPlaying(true);
+  ctx.player._cb({ is_playing: true });
+  await ctx.flush();
+  assert.equal(ctx.calls.apply.length, 1, '开始播放后应自动应用已选音效');
+  assert.ok(findFx(ctx.els, 'd3').classList.contains('on'));
+});
+
+test('应用失败后不应无限重试', async () => {
+  const ctx = setup({ applyFail: true });
+  await ctx.flush();
+  findFx(ctx.els, 'd3').onclick();
+  await ctx.flush();
+  assert.equal(ctx.calls.apply.length, 1, '失败一次就停，不能再自动循环重试');
+});
+
+test('客户端不支持能力但有旧偏好时，也不渲染音效按钮', async () => {
+  const ctx = setup({ hostCaps: [], prefs: JSON.stringify({ effect: 'bass' }) });
+  await ctx.flush();
+  assert.equal(findFx(ctx.els, 'bass'), null, '不支持能力时不应渲染任何音效按钮');
+  assert.equal(ctx.els.stDot.className, 'dot err');
 });
