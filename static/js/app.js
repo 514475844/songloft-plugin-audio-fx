@@ -10,8 +10,10 @@
 
   var state = {
     cap: false,
+    startupCap: false,   // 客户端是否声明 player.audioEffectsStartup
     playbackId: null,
     selected: null,      // 音效 id，null = 原声；'c:xxx' = 自定义音效
+    persistent: false,   // 开机自动生效：把当前音效登记到客户端开机任务
     supported: {},       // 宿主 getAudioEffects().supported
     customs: [],         // 自定义音效定义列表
     busy: false,
@@ -68,6 +70,9 @@
     return host.getInfo().then(function (info) {
       var caps = (info && info.capabilities) || [];
       state.cap = caps.indexOf('player.audioEffects') >= 0;
+      // 开机任务取决于客户端是否声明该能力；旧客户端不声明就隐藏开关，
+      // 避免用户勾了却没有任何效果。
+      state.startupCap = caps.indexOf('player.audioEffectsStartup') >= 0;
       if (state.cap) {
         setStatus('ok', '已连接 ' + (info.platform || '') + ' ' + (info.version || ''));
         return true;
@@ -87,7 +92,7 @@
       r = r || {};
       state.playbackId = r.playbackId || null;
       state.supported = r.supported || {};
-      var id = FxMap.fromEffects(r.applied);
+      var id = FxMap.fromEffects(r.applied, state.selected);
       var hadApplied = state.bootstrapped && state.selected !== null;
       if (id) {
         state.selected = id;
@@ -128,13 +133,16 @@
     }
     var keys = Object.keys(eff);
     var p;
+    // persistent 标记让宿主把这次音效登记为开机任务；宿主只在原生写入成功后
+    // 才登记，失败预设不会被记住。关闭开关时传 persistent:true 的 clear 以注销。
+    var applyOpts = { playbackId: state.playbackId, effects: eff, persistent: state.persistent };
     if (!keys.length) {
-      p = player.clearAudioEffects({ playbackId: state.playbackId }).then(function () {
+      p = player.clearAudioEffects({ playbackId: state.playbackId, persistent: state.persistent }).then(function () {
         state.pending = false;
         if (!silent) toast('已恢复原始音效');
       });
     } else {
-      p = player.applyAudioEffects({ playbackId: state.playbackId, effects: eff }).then(function () {
+      p = player.applyAudioEffects(applyOpts).then(function () {
         state.pending = false;
         if (!silent) toast(state.selected ? ('已启用：' + effectName(state.selected)) : '已应用');
       });
@@ -278,6 +286,14 @@
     }
     renderGrid();
     $('btnClear').disabled = !state.selected;
+    var chk = $('chkStartup');
+    if (chk) {
+      chk.checked = state.persistent;
+      // 客户端未声明开机能力时禁用开关，防止误以为已登记。
+      chk.disabled = !state.startupCap;
+      var row = chk.closest('.startup-row');
+      if (row) row.style.display = state.startupCap ? '' : 'none';
+    }
     if (!state.selected) {
       $('fxHint').textContent = '选择音效后立即作用于当前播放；未播放时先保存设置，播放后自动生效。';
     } else if (FxMap.isCustom(state.selected)) {
@@ -293,8 +309,8 @@
 
   // ---------- 偏好 ----------
   function savePrefs() {
-    try { localStorage.setItem('audiofx_prefs', JSON.stringify({ effect: state.selected })); } catch (e) {}
-    api('/api/prefs', { method: 'POST', body: { prefs: { effect: state.selected, customs: state.customs } } })
+    try { localStorage.setItem('audiofx_prefs', JSON.stringify({ effect: state.selected, persistent: state.persistent })); } catch (e) {}
+    api('/api/prefs', { method: 'POST', body: { prefs: { effect: state.selected, customs: state.customs, persistent: state.persistent } } })
       .catch(function () {});
   }
 
@@ -308,6 +324,7 @@
       }
       state.selected = FxMap.isCustom(p.effect) && findCustom(p.effect.slice(2))
         ? p.effect : FxMap.legacyToId(p);
+      state.persistent = p.persistent === true;
       updateUi();
     };
     var local = null;
@@ -426,6 +443,27 @@
   // ---------- 事件 ----------
   function bind() {
     $('btnClear').onclick = function () { selectFx(null); };
+    var chk = $('chkStartup');
+    if (chk) chk.onchange = function () {
+      state.persistent = chk.checked;
+      savePrefs();
+      if (!state.cap) return;
+      // 立刻把登记状态同步给宿主：勾选时重新应用当前音效（带上 persistent），
+      // 取消时同样重应用一次让宿主收到 persistent:false 的 clear 语义由下一次
+      // 变更触发；最稳的是有会话就重新下发一次。
+      if (state.playbackId) {
+        applyFx(true).then(function () {
+          toast(state.persistent ? '已开启开机自动生效' : '已关闭开机自动生效');
+        });
+      } else if (!state.persistent) {
+        // 未在播放时关开关：宿主已把「注销开机任务」放在会话校验之前，
+        // 这里发一次 clear 让宿主注销登记。无会话时该调用会返回错误，吞掉即可。
+        player.clearAudioEffects({ playbackId: null, persistent: false }).catch(function () {});
+        toast('已关闭开机自动生效');
+      } else {
+        toast('已开启，下次播放后生效');
+      }
+    };
     $('btnNewCustom').onclick = function () { openEditor(null); };
     $('custClose').onclick = closeEditor;
     $('custSave').onclick = saveEditor;

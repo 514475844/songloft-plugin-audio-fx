@@ -5,10 +5,13 @@ const FxMap = require('../static/js/fx-map.js');
 const EQ_PRESETS = ['flat', 'rock', 'pop', 'jazz', 'classical', 'bassBoost', 'vocal'];
 const REVERB = ['room', 'hall'];
 const WIDTH = ['subtle', 'wide'];
+const DYNAMICS = ['light', 'medium', 'heavy'];
+const TEXTURE = ['vinyl', 'tube', 'tape'];
+const SURROUND = ['virtual51', 'cinema'];
 
-test('39 种音效齐全且元数据完整', () => {
-  assert.equal(FxMap.ORDER.length, 39);
-  assert.equal(new Set(FxMap.ORDER).size, 39);
+test('29 种音效齐全且元数据完整', () => {
+  assert.equal(FxMap.ORDER.length, 29);
+  assert.equal(new Set(FxMap.ORDER).size, 29);
   for (const id of FxMap.ORDER) {
     const f = FxMap.EFFECTS[id];
     assert.ok(f && f.name && f.desc && f.hint, `${id} 元数据缺失`);
@@ -22,20 +25,24 @@ test('每种音效映射的预设都是宿主支持的值，且至少有一种�
     if (f.eq) assert.ok(EQ_PRESETS.includes(f.eq), `${id} EQ 非法: ${f.eq}`);
     if (f.reverb) assert.ok(REVERB.includes(f.reverb), `${id} 混响非法: ${f.reverb}`);
     if (f.width) assert.ok(WIDTH.includes(f.width), `${id} 展宽非法: ${f.width}`);
-    assert.ok(f.eq || f.reverb || f.width, `${id} 没有任何效果`);
+    if (f.dynamics) assert.ok(DYNAMICS.includes(f.dynamics), `${id} 压缩非法: ${f.dynamics}`);
+    if (f.texture) assert.ok(TEXTURE.includes(f.texture), `${id} 质感非法: ${f.texture}`);
+    if (f.surround) assert.ok(SURROUND.includes(f.surround), `${id} 环绕非法: ${f.surround}`);
+    assert.ok(f.eq || f.reverb || f.width || f.dynamics || f.texture || f.surround, `${id} 没有任何效果`);
   }
 });
 
-test('音效组合区分度：39 种组合互不重复', () => {
+test('音效组合区分度：29 种组合互不重复', () => {
   const combos = FxMap.ORDER.map((id) => {
     const f = FxMap.EFFECTS[id];
-    return `${f.eq || '-'}|${f.reverb || '-'}|${f.width || '-'}`;
+    return [f.eq || '-', f.reverb || '-', f.width || '-', f.dynamics || '-',
+      f.texture || '-', f.surround || '-', f.rotation ? 'rot' : '-'].join('|');
   });
-  assert.equal(new Set(combos).size, combos.length, '存在重复的三元组组合');
+  assert.equal(new Set(combos).size, combos.length, '存在重复的组合');
 });
 
-test('分类完整：7 个分类覆盖全部音效', () => {
-  assert.equal(FxMap.CATEGORIES.length, 7);
+test('分类完整：6 个分类覆盖全部音效', () => {
+  assert.equal(FxMap.CATEGORIES.length, 6);
   const grouped = FxMap.CATEGORIES.flatMap((c) => FxMap.byCategory(c.id));
   assert.equal(grouped.length, FxMap.ORDER.length);
   assert.equal(new Set(grouped).size, FxMap.ORDER.length);
@@ -48,8 +55,9 @@ test('分类完整：7 个分类覆盖全部音效', () => {
 test('关键音效映射到预期预设', () => {
   assert.equal(FxMap.EFFECTS.d3.name, '3D丽音');
   assert.equal(FxMap.EFFECTS.d3.eq, 'jazz');
-  assert.equal(FxMap.EFFECTS.d3.reverb, 'room');
-  assert.equal(FxMap.EFFECTS.d3.width, 'wide');
+  assert.equal(FxMap.EFFECTS.d3.reverb, null);
+  assert.equal(FxMap.EFFECTS.d3.width, 'subtle');
+  assert.equal(FxMap.EFFECTS.d3.surround, 'virtual51');
   assert.equal(FxMap.EFFECTS.bass.eq, 'bassBoost');
   assert.equal(FxMap.EFFECTS.bass.reverb, null);
   assert.equal(FxMap.EFFECTS.vocal.eq, 'vocal');
@@ -61,8 +69,7 @@ test('关键音效映射到预期预设', () => {
 test('toEffects 只发送宿主支持的字段，空/未知 id 返回 null', () => {
   assert.deepEqual(FxMap.toEffects('d3'), {
     equalizer: { preset: 'jazz' },
-    reverb: { preset: 'room' },
-    stereoWidth: { preset: 'wide' },
+    stereoWidth: { preset: 'subtle' },
   });
   assert.deepEqual(FxMap.toEffects('bass'), { equalizer: { preset: 'bassBoost' } });
   assert.equal(FxMap.toEffects(null), null);
@@ -73,12 +80,66 @@ test('fromEffects 能从宿主回读反推音效 id', () => {
   const fullSupport = {
     equalizer: { bands: { count: 10 } },
     reverb: { presets: REVERB }, stereoWidth: { presets: WIDTH }, rotation: {},
+    dynamics: { presets: DYNAMICS }, texture: { presets: TEXTURE }, surround: { presets: SURROUND },
   };
   for (const id of FxMap.ORDER) {
     assert.equal(FxMap.fromEffects(FxMap.toEffects(id, fullSupport)), id, `${id} 回读失败`);
   }
   assert.equal(FxMap.fromEffects(null), null);
   assert.equal(FxMap.fromEffects({}), null); // 全空 effects 不是任何音效；原声靠 applied===null 判断
+});
+
+test('旧客户端无 bands 能力：退回预设名且回读仍能认出音效', () => {
+  const legacy = {
+    equalizer: { presets: EQ_PRESETS }, reverb: { presets: REVERB }, stereoWidth: { presets: WIDTH },
+  };
+  for (const id of FxMap.ORDER) {
+    const eff = FxMap.toEffects(id, legacy);
+    assert.ok(eff.equalizer.preset, `${id} 应退回 preset`);
+    // 旧客户端可能识别不出仅靠新能力区分的两个音效，但优先保留当前选中的那个
+    assert.equal(FxMap.fromEffects(eff, id), id, `${id} 旧客户端回读失败`);
+  }
+});
+
+test('响度对齐：显式曲线全部 ≤0 dB、不越界，宿主衰减后响度误差 ≤0.2 dB', () => {
+  const W = [0.5, 0.7, 1, 1.2, 1.2, 1.2, 1.1, 1, 0.9, 0.8];
+  const ws = W.reduce((a, b) => a + b, 0);
+  for (const id of FxMap.ORDER) {
+    const bands = FxMap.bandsOf(id);
+    assert.equal(bands.length, 10, `${id} 曲线长度`);
+    assert.ok(bands.every((g) => g <= 0), `${id} 存在正增益：${bands}`);
+    assert.ok(bands.every((g) => g >= -12), `${id} 低于 -12：${bands}`);
+    const loud = bands.reduce((s, v, i) => s + v * W[i], 0) / ws - FxMap.hostLossDb(id);
+    assert.ok(Math.abs(loud - FxMap.LOUD_TARGET_DB) <= 0.2, `${id} 响度 ${loud.toFixed(2)} 未对齐`);
+  }
+});
+
+test('新能力按宿主 supported 下发，不支持时省略', () => {
+  const full = {
+    equalizer: { bands: { count: 10 } },
+    dynamics: { presets: DYNAMICS }, texture: { presets: TEXTURE }, surround: { presets: SURROUND },
+    reverb: { presets: REVERB }, stereoWidth: { presets: WIDTH }, rotation: {},
+  };
+  assert.deepEqual(FxMap.toEffects('vinyl', full).texture, { preset: 'vinyl' });
+  assert.deepEqual(FxMap.toEffects('tape', full).texture, { preset: 'tape' });
+  assert.deepEqual(FxMap.toEffects('lounge', full).texture, { preset: 'tube' });
+  assert.deepEqual(FxMap.toEffects('surround51', full).surround, { preset: 'cinema' });
+  assert.deepEqual(FxMap.toEffects('theater', full).surround, { preset: 'cinema' });
+  assert.deepEqual(FxMap.toEffects('d3', full).surround, { preset: 'virtual51' });
+  assert.equal(FxMap.toEffects('d3', full).equalizer.bands.length, 10, '3D丽音应下发十段显式曲线');
+  assert.deepEqual(FxMap.toEffects('metal', full).dynamics, { preset: 'heavy' });
+  assert.deepEqual(FxMap.toEffects('podcast', full).dynamics, { preset: 'light' });
+
+  const noNew = { equalizer: { bands: { count: 10 } }, reverb: { presets: REVERB }, stereoWidth: { presets: WIDTH } };
+  const eff = FxMap.toEffects('vinyl', noNew);
+  assert.equal(eff.texture, undefined);
+  assert.equal(FxMap.toEffects('theater', noNew).surround, undefined);
+  assert.equal(FxMap.toEffects('d3', noNew).surround, undefined);
+  assert.equal(FxMap.toEffects('podcast', noNew).dynamics, undefined);
+  // 只具备部分能力：有哪个就发哪个
+  const partial = { equalizer: { bands: { count: 10 } }, texture: { presets: TEXTURE } };
+  assert.deepEqual(FxMap.toEffects('vinyl', partial).texture, { preset: 'vinyl' });
+  assert.equal(FxMap.toEffects('podcast', partial).dynamics, undefined);
 });
 
 test('legacyToId 迁移老偏好，非法值返回 null', () => {

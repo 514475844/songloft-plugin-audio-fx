@@ -33,7 +33,7 @@
     <section id="fxCard" class="card">
       <div class="card-head">
         <div class="card-title"><span class="title-bar"></span>音效预设</div>
-        <span class="badge">39 PRESETS</span>
+        <span class="badge">29 PRESETS</span>
       </div>
       <div id="fxGrid"></div>
       <p id="fxHint" class="hint">选择音效后立即作用于当前播放；未播放时先保存设置，播放后自动生效。</p>
@@ -41,6 +41,13 @@
         <span class="notice-tag">使用说明</span>
         <p>预设音效来源于宿主原生能力；自定义音效可编辑十段均衡、混响与展宽。宿主支持时额外开放声像旋转与精确曲线，旧版客户端自动回退为最接近的预设。双击自定义卡片可再次编辑。</p>
       </div>
+      <label class="startup-row" for="chkStartup">
+        <input type="checkbox" id="chkStartup">
+        <span class="startup-text">
+          <span class="startup-title">开机自动生效</span>
+          <span class="startup-desc">记住当前音效，软件重启后放歌自动套用，无需打开本页</span>
+        </span>
+      </label>
       <div class="row end">
         <button id="btnNewCustom" class="ghost">+ 新建自定义音效</button>
         <button id="btnClear" class="ghost" disabled>恢复原声</button>
@@ -94,7 +101,7 @@
     </div>
   </div>
 
-  <footer>HOST AUDIO ENGINE <span>·</span> 39 SIGNAL PROFILES <span>·</span> 7 CATEGORIES</footer>
+  <footer>HOST AUDIO ENGINE <span>·</span> 29 SIGNAL PROFILES <span>·</span> 6 CATEGORIES</footer>
 </div>
 
 <div id="toast"></div>

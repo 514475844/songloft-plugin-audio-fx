@@ -24,6 +24,7 @@ router.post('/api/prefs', async (req: any) => {
     await songloft.storage.set('prefs', JSON.stringify({
       effect: typeof prefs?.effect === 'string' ? prefs.effect.slice(0, 80) : null,
       customs: Array.isArray(prefs?.customs) ? prefs.customs.slice(0, 50) : [],
+      persistent: prefs?.persistent === true,
     }));
     return jsonResponse({ ok: true });
   } catch (e: any) {

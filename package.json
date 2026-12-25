@@ -1,7 +1,7 @@
 {
   "name": "songloft-plugin-audio-fx",
-  "version": "2026.12.07.3",
-  "description": "音效工坊：39 种预设 + 自定义十段均衡音效（宿主播放音效）",
+  "version": "2026.12.25.3",
+  "description": "音效工坊：29 种预设 + 自定义十段均衡音效（宿主播放音效）",
   "private": true,
   "scripts": {
     "build": "node build-local.mjs"

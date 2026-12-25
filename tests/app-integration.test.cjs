@@ -24,6 +24,15 @@ function makeEl(id) {
     appendChild(child) { el.children.push(child); },
     setAttribute(k, v) { el['attr_' + k] = v; },
     getAttribute(k) { return el['attr_' + k] ?? null; },
+    // 浏览器原生方法，假 DOM 补上以支持 app.js 的 chk.closest('.startup-row') 能力探测
+    closest(sel) {
+      let cur = el;
+      while (cur) {
+        if (sel.startsWith('.') && (cur.className || '').split(' ').includes(sel.slice(1))) return cur;
+        cur = cur._parent || null;
+      }
+      return null;
+    },
   };
   return el;
 }
@@ -142,15 +151,15 @@ function setup({ playing = true, applied = null, applyFail = false, hostCaps = [
     setPlaying: (v) => { currentPlaying = v; }, getApplied: () => applied };
 }
 
-test('启动后渲染 39 个音效按钮，按 7 个分类分组', async () => {
+test('启动后渲染 29 个音效按钮，按 6 个分类分组', async () => {
   const ctx = setup();
   await ctx.flush();
-  assert.equal(allFx(ctx.els).length, 39);
-  assert.equal(ctx.els.fxGrid.children.length, 7, '应有 7 个分类分组');
+  assert.equal(allFx(ctx.els).length, 29);
+  assert.equal(ctx.els.fxGrid.children.length, 6, '应有 6 个分类分组');
   assert.ok(!ctx.els.fxCard.classList.contains('disabled'), '有播放会话时卡片应可用');
 });
 
-test('点 3D丽音：发送 jazz+room+wide，再点一次恢复原声', async () => {
+test('点 3D丽音：老客户端发送 jazz+subtle 近似，再点一次恢复原声', async () => {
   const ctx = setup();
   await ctx.flush();
   const btn = findFx(ctx.els, 'd3');
@@ -159,8 +168,8 @@ test('点 3D丽音：发送 jazz+room+wide，再点一次恢复原声', async ()
   await ctx.flush();
   assert.equal(ctx.calls.apply.length, 1);
   assert.deepEqual(JSON.parse(JSON.stringify(ctx.calls.apply[0])), {
-    playbackId: 'p1',
-    effects: { equalizer: { preset: 'jazz' }, reverb: { preset: 'room' }, stereoWidth: { preset: 'wide' } },
+    playbackId: 'p1', persistent: false,
+    effects: { equalizer: { preset: 'jazz' }, stereoWidth: { preset: 'subtle' } },
   });
   assert.ok(findFx(ctx.els, 'd3').classList.contains('on'));
   findFx(ctx.els, 'd3').onclick();
@@ -209,8 +218,8 @@ test('偏好写入服务端与本地，包含 effect 与自定义列表', async 
   const btn = findFx(ctx.els, 'space');
   btn.onclick();
   await ctx.flush();
-  assert.deepEqual(ctx.calls.prefPost[0], { effect: 'space', customs: [] });
-  assert.equal(ctx.localStorageData.audiofx_prefs, JSON.stringify({ effect: 'space' }));
+  assert.deepEqual(ctx.calls.prefPost[0], { effect: 'space', customs: [], persistent: false });
+  assert.equal(ctx.localStorageData.audiofx_prefs, JSON.stringify({ effect: 'space', persistent: false }));
 });
 
 test('未在播放时点音效：卡片可用，只保存偏好不发宿主请求', async () => {
@@ -221,7 +230,7 @@ test('未在播放时点音效：卡片可用，只保存偏好不发宿主请�
   btn.onclick();
   await ctx.flush();
   assert.equal(ctx.calls.apply.length, 0, '无会话时不应调用宿主应用接口');
-  assert.deepEqual(ctx.calls.prefPost[0], { effect: 'd3', customs: [] }, '偏好应保存');
+  assert.deepEqual(ctx.calls.prefPost[0], { effect: 'd3', customs: [], persistent: false }, '偏好应保存');
   assert.ok(ctx.els.toast.textContent.includes('播放歌曲后自动生效'));
   assert.equal(ctx.els.stDot.className, 'dot ok', '能力与桥接正常');
 });
@@ -286,7 +295,7 @@ test('旋转音效：宿主支持时下发真实旋转参数，并写入偏好�
   assert.equal(ctx.calls.apply.length, 1);
   const eff = JSON.parse(JSON.stringify(ctx.calls.apply[0].effects));
   assert.deepEqual(eff.rotation, { rateHz: 0.16, depth: 1 }, '应下发真实声像旋转');
-  assert.deepEqual(ctx.calls.prefPost[0], { effect: 'rotate', customs: [] });
+  assert.deepEqual(ctx.calls.prefPost[0], { effect: 'rotate', customs: [], persistent: false });
 });
 
 test('未播放时选音效，之后开始播放应自动应用', async () => {
