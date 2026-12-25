@@ -62,10 +62,11 @@ function allFx(els) {
   return out;
 }
 
-function setup({ playing = true, applied = null, applyFail = false, hostCaps = ['player.audioEffects'], prefs = null, supported = {}, customs = null } = {}) {
+function setup({ playing = true, applied = null, applyFail = false, hostCaps = ['player.audioEffects'], prefs = null, supported = {}, customs = null, serverPrefs = null, token = '' } = {}) {
   let currentPlaying = playing;
   const els = {};
   ['toast', 'stDot', 'stText', 'fxCard', 'fxGrid', 'fxHint', 'btnClear', 'nowPlaying',
+    'chkStartup', 'startupRow',
     'btnNewCustom', 'custEditor', 'custName', 'custBands', 'custReverb', 'custWidth',
     'custRotRate', 'custRotDepth', 'custRotRow', 'custBandsRef', 'custClose', 'custSave', 'custDelete'].forEach((id) => {
     els[id] = makeEl(id);
@@ -75,6 +76,9 @@ function setup({ playing = true, applied = null, applyFail = false, hostCaps = [
   els.custRotRate.value = '0.16';
   els.custRotDepth.value = '0.9';
   els.custEditor.style = {};
+  els.startupRow.className = 'startup-row';
+  els.startupRow.style = {};
+  els.chkStartup._parent = els.startupRow;
   const calls = { apply: [], clear: [], prefPost: [], fetch: [] };
 
   const player = {
@@ -103,7 +107,7 @@ function setup({ playing = true, applied = null, applyFail = false, hostCaps = [
     calls.fetch.push({ url, init });
     const body = init && init.body ? JSON.parse(init.body) : null;
     if (body && body.prefs) calls.prefPost.push(body.prefs);
-    return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true, prefs: null }) });
+    return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true, prefs: serverPrefs }) });
   };
   // 受控定时器：记录所有 timer，测试后可一次性清空，避免 node 进程挂住
   const timers = new Map();
@@ -127,7 +131,7 @@ function setup({ playing = true, applied = null, applyFail = false, hostCaps = [
     location: { origin: 'http://localhost' },
     localStorage,
     fetch,
-    window: { SongloftPlugin: { player, host } },
+    window: { SongloftPlugin: { player, host, ...(token ? { getAuthToken: () => token } : {}) } },
   };
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
@@ -201,6 +205,8 @@ test('应用失败时回读宿主状态，不让 UI 说谎', async () => {
   assert.ok(!btn.classList.contains('on'), '失败后不该保持选中');
   const bassBtn = findFx(ctx.els, 'bass');
   assert.ok(bassBtn.classList.contains('on'), '应回读到宿主真实状态');
+  assert.equal(ctx.calls.prefPost.length, 0, '失败不应覆盖已保存偏好');
+  assert.equal(ctx.localStorageData.audiofx_prefs, null);
 });
 
 test('老偏好三段式自动迁移为音效 id 并真正应用到宿主', async () => {
@@ -219,7 +225,10 @@ test('偏好写入服务端与本地，包含 effect 与自定义列表', async 
   btn.onclick();
   await ctx.flush();
   assert.deepEqual(ctx.calls.prefPost[0], { effect: 'space', customs: [], persistent: false });
-  assert.equal(ctx.localStorageData.audiofx_prefs, JSON.stringify({ effect: 'space', persistent: false }));
+  const saved = JSON.parse(ctx.localStorageData.audiofx_prefs);
+  assert.equal(saved.effect, 'space');
+  assert.equal(saved.persistent, false);
+  assert.equal(typeof saved.updatedAt, 'number');
 });
 
 test('未在播放时点音效：卡片可用，只保存偏好不发宿主请求', async () => {
@@ -324,4 +333,80 @@ test('客户端不支持能力但有旧偏好时，也不渲染音效按钮', as
   await ctx.flush();
   assert.equal(findFx(ctx.els, 'bass'), null, '不支持能力时不应渲染任何音效按钮');
   assert.equal(ctx.els.stDot.className, 'dot err');
+});
+
+
+test('未播放时已有本地偏好，轮询不会把选中态清空', async () => {
+  const ctx = setup({ playing: false, prefs: JSON.stringify({ effect: 'd3', persistent: false }) });
+  await ctx.flush();
+  assert.ok(findFx(ctx.els, 'd3').classList.contains('on'), '本地偏好应保持选中');
+  assert.equal(ctx.calls.apply.length, 0, '未播放不应下发宿主');
+});
+
+test('未播放时恢复原声：注销宿主开机任务并关闭开机开关', async () => {
+  const ctx = setup({
+    playing: false,
+    hostCaps: ['player.audioEffects', 'player.audioEffectsStartup'],
+    prefs: JSON.stringify({ effect: 'd3', persistent: true }),
+  });
+  await ctx.flush();
+  const chk = ctx.els.chkStartup;
+  assert.equal(chk.checked, true);
+  findFx(ctx.els, 'd3').onclick();
+  await ctx.flush();
+  assert.equal(chk.checked, false, '恢复原声后开机开关应同步关闭');
+  const clear = ctx.calls.clear.at(-1);
+  assert.deepEqual(JSON.parse(JSON.stringify(clear)), { playbackId: null, persistent: false });
+  assert.equal(JSON.parse(ctx.localStorageData.audiofx_prefs).persistent, false);
+});
+
+test('未选音效时开机开关禁用；不支持开机能力时整行隐藏', async () => {
+  const a = setup({ playing: false, hostCaps: ['player.audioEffects', 'player.audioEffectsStartup'] });
+  await a.flush();
+  assert.equal(a.els.chkStartup.disabled, true, '没有选中音效时不能开启开机自动生效');
+  assert.equal(a.els.startupRow.style.display, '');
+
+  const b = setup({ hostCaps: ['player.audioEffects'] });
+  await b.flush();
+  assert.equal(b.els.startupRow.style.display, 'none', '旧客户端应隐藏开机开关行');
+  assert.equal(b.els.chkStartup.disabled, true);
+
+  const c = setup({ hostCaps: [] });
+  await c.flush();
+  assert.equal(c.els.startupRow.style.display, 'none');
+});
+
+test('本地偏好存在时仍按时间合并服务端较新的偏好', async () => {
+  const ctx = setup({
+    playing: false,
+    prefs: JSON.stringify({ effect: 'bass', persistent: false, updatedAt: 1000 }),
+    serverPrefs: { effect: 'd3', customs: [], persistent: true, updatedAt: 2000 },
+  });
+  await ctx.flush();
+  assert.ok(findFx(ctx.els, 'd3').classList.contains('on'), '应采用服务端更新的选择');
+  assert.equal(ctx.els.chkStartup.checked, true);
+  assert.equal(JSON.parse(ctx.localStorageData.audiofx_prefs).effect, 'd3');
+});
+
+test('请求令牌不进 URL，走 Authorization 头', async () => {
+  const ctx = setup({ token: 'secret-token' });
+  await ctx.flush();
+  assert.ok(ctx.calls.fetch.length > 0);
+  const first = ctx.calls.fetch[0];
+  assert.equal(first.url.includes('access_token'), false);
+  assert.equal(first.url.includes('secret-token'), false);
+  assert.equal(first.init.headers.Authorization, 'Bearer secret-token');
+});
+
+test('开机开关勾选会随偏好写入 persistent', async () => {
+  const ctx = setup({ playing: false, hostCaps: ['player.audioEffects', 'player.audioEffectsStartup'] });
+  await ctx.flush();
+  findFx(ctx.els, 'd3').onclick();
+  await ctx.flush();
+  ctx.els.chkStartup.checked = true;
+  ctx.els.chkStartup.onchange();
+  await ctx.flush();
+  const last = ctx.calls.prefPost.at(-1);
+  assert.deepEqual(last, { effect: 'd3', customs: [], persistent: true });
+  assert.equal(JSON.parse(ctx.localStorageData.audiofx_prefs).persistent, true);
 });

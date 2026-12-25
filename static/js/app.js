@@ -19,6 +19,9 @@
     busy: false,
     bootstrapped: false,
     pending: false,      // 未播放时先选好、等会话出现再应用
+    autoBlocked: false,  // 同一会话自动应用失败后不再轮询重试
+    hostAppliedId: null, // 最近一次从宿主读回的实际生效音效
+    updatedAt: 0,        // 本地偏好修改时间（用于和服务端合并）
   };
 
   // ---------- 工具 ----------
@@ -47,15 +50,40 @@
   }
   function api(path, options) {
     options = options || {};
-    var url = API + path + (path.indexOf('?') < 0 ? '?' : '&') + 'access_token=' + encodeURIComponent(getToken());
-    var init = { method: options.method || 'GET', headers: { 'Accept': 'application/json' } };
-    if (options.body !== undefined) {
-      init.headers['Content-Type'] = 'application/json';
-      init.body = JSON.stringify(options.body);
+    var method = (options.method || 'GET').toUpperCase();
+    var bridge = method === 'GET' ? sp.apiGet : (method === 'POST' ? sp.apiPost : null);
+    var p;
+    if (typeof bridge === 'function') {
+      try {
+        p = Promise.resolve(method === 'GET' ? bridge.call(sp, path) : bridge.call(sp, path, options.body));
+      } catch (e) {
+        return Promise.reject(e);
+      }
+    } else {
+      // 不把令牌拼进 URL，避免进入访问日志；走标准 Authorization 头。
+      var url = API + path;
+      var token = getToken();
+      var headers = { 'Accept': 'application/json' };
+      if (token) headers['Authorization'] = 'Bearer ' + token;
+      var init = { method: method, headers: headers };
+      if (options.body !== undefined) {
+        headers['Content-Type'] = 'application/json';
+        init.body = JSON.stringify(options.body);
+      }
+      p = fetch(url, init);
     }
-    return fetch(url, init).then(function (r) {
-      if (!r.ok) return r.text().then(function (t) { throw new Error(t.slice(0, 120)); });
-      return r.json();
+    return p.then(function (r) {
+      if (r && r.ok === false) {
+        return Promise.reject(new Error((r.text && String(r.text).slice(0, 120)) || '请求失败'));
+      }
+      if (r && typeof r.json === 'function' && r.ok !== undefined) {
+        if (!r.ok) return r.text().then(function (t) { throw new Error(String(t).slice(0, 120)); });
+        return r.json();
+      }
+      if (typeof r === 'string') {
+        try { return JSON.parse(r); } catch (e) { return r; }
+      }
+      return r;
     });
   }
 
@@ -86,24 +114,28 @@
   }
 
   // ---------- 会话 ----------
-  function refreshSession() {
+  function refreshSession(skipAutoApply) {
     if (!state.cap) return Promise.resolve();
     return player.getAudioEffects().then(function (r) {
       r = r || {};
+      var prevPlaybackId = state.playbackId;
       state.playbackId = r.playbackId || null;
       state.supported = r.supported || {};
+      if (state.playbackId !== prevPlaybackId) state.autoBlocked = false;
       var id = FxMap.fromEffects(r.applied, state.selected);
-      var hadApplied = state.bootstrapped && state.selected !== null;
+      state.hostAppliedId = id;
       if (id) {
         state.selected = id;
         state.pending = false;
-      } else if ((r.applied === null || r.applied === undefined) && state.bootstrapped && hadApplied && !state.pending) {
-        state.selected = null;
       }
+      // 无播放会话时 applied 必然为 null，不能据此清掉用户已保存的选择。
+      // 有会话且宿主确实生效了别的音效时，上面 fromEffects 已经同步过来。
       state.bootstrapped = true;
       updateUi();
-      // 拿到播放会话、宿主未应用音效、本地有偏好：自动恢复
-      if (state.playbackId && !id && state.selected) return applyFx(true);
+      // 拿到播放会话、宿主未应用音效、本地有偏好：自动恢复（失败后不循环重试）
+      if (!skipAutoApply && state.playbackId && !id && state.selected && !state.autoBlocked) {
+        return applyFx(true);
+      }
     }).catch(function () { /* 未播放时可能报错，忽略 */ });
   }
 
@@ -114,46 +146,63 @@
   }
 
   // ---------- 应用音效 ----------
+  function buildEffects() {
+    if (!state.selected) return {};
+    if (FxMap.isCustom(state.selected)) {
+      var def = findCustom(state.selected.slice(2));
+      return def ? FxMap.customToEffects(def, state.supported) || {} : {};
+    }
+    return FxMap.toEffects(state.selected, state.supported) || {};
+  }
+
   function applyFx(silent) {
     if (!state.playbackId) {
       // 未播放时只持久化偏好，拿到会话后由 refreshSession 自动应用
       state.pending = !!state.selected;
+      if (!state.selected) state.persistent = false;
       savePrefs();
-      if (!silent) toast('已保存设置，播放歌曲后自动生效');
-      return Promise.resolve();
-    }
-    var eff = {};
-    if (state.selected) {
-      if (FxMap.isCustom(state.selected)) {
-        var def = findCustom(state.selected.slice(2));
-        eff = def ? FxMap.customToEffects(def, state.supported) || {} : {};
-      } else {
-        eff = FxMap.toEffects(state.selected, state.supported) || {};
+      if (!state.selected && player && player.clearAudioEffects) {
+        // 没有会话也必须注销宿主的开机任务，否则下次启动还会套旧音效
+        player.clearAudioEffects({ playbackId: null, persistent: false }).catch(function () {});
       }
+      if (!silent) toast(state.selected ? '已保存设置，播放歌曲后自动生效' : '已恢复原始音效');
+      updateUi();
+      return Promise.resolve({ ok: true, deferred: true });
     }
+    var eff = buildEffects();
     var keys = Object.keys(eff);
     var p;
     // persistent 标记让宿主把这次音效登记为开机任务；宿主只在原生写入成功后
-    // 才登记，失败预设不会被记住。关闭开关时传 persistent:true 的 clear 以注销。
-    var applyOpts = { playbackId: state.playbackId, effects: eff, persistent: state.persistent };
+    // 才登记，失败预设不会被记住。关闭开关时传 persistent:false 以注销。
     if (!keys.length) {
       p = player.clearAudioEffects({ playbackId: state.playbackId, persistent: state.persistent }).then(function () {
         state.pending = false;
         if (!silent) toast('已恢复原始音效');
+        return { ok: true };
       });
     } else {
-      p = player.applyAudioEffects(applyOpts).then(function () {
+      p = player.applyAudioEffects({
+        playbackId: state.playbackId, effects: eff, persistent: state.persistent,
+      }).then(function () {
         state.pending = false;
         if (!silent) toast(state.selected ? ('已启用：' + effectName(state.selected)) : '已应用');
+        return { ok: true };
       });
     }
     return p.catch(function (e) {
       toast('应用失败：' + (e && e.message || String(e)));
-      // 失败后撤销本次选择并回读宿主真实状态，避免 refreshSession 反复重试
+      // 失败只提示并回读宿主真实状态，不覆盖用户已保存的偏好
       state.pending = false;
-      state.selected = null;
-      return refreshSession();
-    }).then(savePrefs);
+      state.autoBlocked = true;
+      return refreshSession(true).then(function () {
+        state.selected = state.hostAppliedId;
+        updateUi();
+        return { ok: false, error: e };
+      });
+    }).then(function (res) {
+      if (res && res.ok) savePrefs();
+      return res;
+    });
   }
 
   // ---------- 自定义音效 ----------
@@ -187,14 +236,17 @@
   }
   function saveCustoms() {
     try { localStorage.setItem('audiofx_customs', JSON.stringify(state.customs)); } catch (e) {}
-    api('/api/prefs', { method: 'POST', body: { prefs: { effect: state.selected, customs: state.customs } } })
-      .catch(function () {});
+    // 统一走 savePrefs，保证 effect / customs / persistent 三个字段一起上报
+    savePrefs();
   }
 
   function selectFx(id) {
     if (state.busy) return;
     if (!validId(id)) return;
     state.selected = state.selected === id ? null : id;
+    if (!state.selected) state.persistent = false;
+    state.autoBlocked = false;
+    state.pending = !!state.selected;
     updateUi();
     applyFx();
   }
@@ -278,22 +330,28 @@
     }
   }
 
+  function syncStartupRow() {
+    var chk = $('chkStartup');
+    if (!chk) return;
+    var visible = state.startupCap && state.cap;
+    chk.checked = state.persistent;
+    chk.disabled = !visible || !state.selected;
+    var row = chk.closest ? chk.closest('.startup-row') : null;
+    if (row) row.style.display = visible ? '' : 'none';
+  }
+
   function updateUi() {
+    // 不支持音效能力时也要把开机开关行藏起来，不能留死复选框
+    syncStartupRow();
     if (!state.cap) {
       $('fxGrid').innerHTML = '';
       $('btnClear').disabled = true;
       return;
     }
+    if (!state.selected) state.persistent = false;
     renderGrid();
+    syncStartupRow();
     $('btnClear').disabled = !state.selected;
-    var chk = $('chkStartup');
-    if (chk) {
-      chk.checked = state.persistent;
-      // 客户端未声明开机能力时禁用开关，防止误以为已登记。
-      chk.disabled = !state.startupCap;
-      var row = chk.closest('.startup-row');
-      if (row) row.style.display = state.startupCap ? '' : 'none';
-    }
     if (!state.selected) {
       $('fxHint').textContent = '选择音效后立即作用于当前播放；未播放时先保存设置，播放后自动生效。';
     } else if (FxMap.isCustom(state.selected)) {
@@ -309,24 +367,35 @@
 
   // ---------- 偏好 ----------
   function savePrefs() {
-    try { localStorage.setItem('audiofx_prefs', JSON.stringify({ effect: state.selected, persistent: state.persistent })); } catch (e) {}
-    api('/api/prefs', { method: 'POST', body: { prefs: { effect: state.selected, customs: state.customs, persistent: state.persistent } } })
-      .catch(function () {});
+    state.updatedAt = Date.now();
+    try {
+      localStorage.setItem('audiofx_prefs', JSON.stringify({
+        effect: state.selected, persistent: state.persistent, updatedAt: state.updatedAt,
+      }));
+      localStorage.setItem('audiofx_customs', JSON.stringify(state.customs));
+    } catch (e) {}
+    api('/api/prefs', {
+      method: 'POST',
+      body: { prefs: { effect: state.selected, customs: state.customs, persistent: state.persistent } },
+    }).catch(function () {});
   }
 
-  function loadPrefs() {
+  function applyPrefs(p) {
+    p = p || {};
+    if (Array.isArray(p.customs)) {
+      state.customs = p.customs.map(FxMap.normalizeCustom).filter(Boolean);
+      try { localStorage.setItem('audiofx_customs', JSON.stringify(state.customs)); } catch (e) {}
+    }
+    state.selected = FxMap.isCustom(p.effect) && findCustom(p.effect.slice(2))
+      ? p.effect : FxMap.legacyToId(p);
+    state.persistent = p.persistent === true && !!state.selected;
+    if (typeof p.updatedAt === 'number' && isFinite(p.updatedAt)) state.updatedAt = p.updatedAt;
+    updateUi();
+  }
+
+  function readLocalPrefs() {
     var raw = null;
     try { raw = localStorage.getItem('audiofx_prefs'); } catch (e) {}
-    var apply = function (p) {
-      p = p || {};
-      if (Array.isArray(p.customs)) {
-        state.customs = p.customs.map(FxMap.normalizeCustom).filter(Boolean);
-      }
-      state.selected = FxMap.isCustom(p.effect) && findCustom(p.effect.slice(2))
-        ? p.effect : FxMap.legacyToId(p);
-      state.persistent = p.persistent === true;
-      updateUi();
-    };
     var local = null;
     if (raw) { try { local = JSON.parse(raw); } catch (e) {} }
     var localCustoms = null;
@@ -334,10 +403,29 @@
       var cr = localStorage.getItem('audiofx_customs');
       if (cr) localCustoms = JSON.parse(cr);
     } catch (e) {}
-    if (localCustoms) state.customs = localCustoms.map(FxMap.normalizeCustom).filter(Boolean);
-    if (local) { apply(local); return; }
-    api('/api/prefs').then(function (d) {
-      if (d && d.prefs) apply(d.prefs);
+    if (Array.isArray(localCustoms)) state.customs = localCustoms.map(FxMap.normalizeCustom).filter(Boolean);
+    if (local) applyPrefs(local);
+    return local;
+  }
+
+  function loadPrefs() {
+    var local = readLocalPrefs();
+    return api('/api/prefs').then(function (d) {
+      var remote = d && d.prefs;
+      if (!remote) return;
+      var localTs = local && typeof local.updatedAt === 'number' && isFinite(local.updatedAt) ? local.updatedAt : 0;
+      var remoteTs = typeof remote.updatedAt === 'number' && isFinite(remote.updatedAt) ? remote.updatedAt : 0;
+      // 本地有记录也要和服务端按修改时间合并，跨设备修改才能同步过来
+      if (!local || remoteTs > localTs) {
+        applyPrefs(remote);
+        state.updatedAt = remoteTs || Date.now();
+        try {
+          localStorage.setItem('audiofx_prefs', JSON.stringify({
+            effect: state.selected, persistent: state.persistent, updatedAt: state.updatedAt,
+          }));
+        } catch (e) {}
+        if (state.cap && state.playbackId && state.selected) applyFx(true);
+      }
     }).catch(function () {});
   }
 
@@ -421,6 +509,7 @@
     if (idx >= 0) state.customs[idx] = def;
     else state.customs.push(def);
     state.selected = FxMap.customId(def.id);
+    state.autoBlocked = false;
     saveCustoms();
     closeEditor();
     updateUi();
@@ -432,7 +521,11 @@
     if (!editing) { closeEditor(); return; }
     var id = FxMap.customId(editing);
     state.customs = state.customs.filter(function (d) { return d.id !== editing; });
-    if (state.selected === id) state.selected = null;
+    if (state.selected === id) {
+      state.selected = null;
+      state.persistent = false;
+      state.autoBlocked = false;
+    }
     saveCustoms();
     closeEditor();
     updateUi();
@@ -445,22 +538,35 @@
     $('btnClear').onclick = function () { selectFx(null); };
     var chk = $('chkStartup');
     if (chk) chk.onchange = function () {
-      state.persistent = chk.checked;
-      savePrefs();
-      if (!state.cap) return;
-      // 立刻把登记状态同步给宿主：勾选时重新应用当前音效（带上 persistent），
-      // 取消时同样重应用一次让宿主收到 persistent:false 的 clear 语义由下一次
-      // 变更触发；最稳的是有会话就重新下发一次。
+      if (!state.selected) {
+        chk.checked = false;
+        toast('请先选择音效再开启开机自动生效');
+        return;
+      }
+      var desired = chk.checked;
+      state.persistent = desired;
+      updateUi();
+      if (!state.cap) { savePrefs(); return; }
       if (state.playbackId) {
-        applyFx(true).then(function () {
-          toast(state.persistent ? '已开启开机自动生效' : '已关闭开机自动生效');
+        applyFx(true).then(function (res) {
+          if (res && res.ok) {
+            toast(state.persistent ? '已开启开机自动生效' : '已关闭开机自动生效');
+          } else {
+            // 写入失败时开关状态要跟宿主实际登记保持一致
+            state.persistent = !desired;
+            updateUi();
+            savePrefs();
+          }
         });
-      } else if (!state.persistent) {
-        // 未在播放时关开关：宿主已把「注销开机任务」放在会话校验之前，
-        // 这里发一次 clear 让宿主注销登记。无会话时该调用会返回错误，吞掉即可。
-        player.clearAudioEffects({ playbackId: null, persistent: false }).catch(function () {});
+      } else if (!desired) {
+        // 未在播放时关开关：宿主已把「注销开机任务」放在会话校验之前
+        if (player && player.clearAudioEffects) {
+          player.clearAudioEffects({ playbackId: null, persistent: false }).catch(function () {});
+        }
+        savePrefs();
         toast('已关闭开机自动生效');
       } else {
+        savePrefs();
         toast('已开启，下次播放后生效');
       }
     };
@@ -485,14 +591,22 @@
 
   // ---------- 启动 ----------
   function boot() {
-    loadPrefs();
-    detect().then(function (ok) {
-      if (!ok) return;
-      bind();
-      renderGrid();
-      updateUi();
-      return refreshSession().then(waitSession);
-    });
+    var started = false;
+    function start() {
+      if (started) return;
+      started = true;
+      detect().then(function (ok) {
+        if (!ok) { updateUi(); return; }
+        bind();
+        renderGrid();
+        updateUi();
+        return refreshSession().then(waitSession);
+      });
+    }
+    var prefsReady = loadPrefs();
+    prefsReady.then(start, start);
+    // 服务端偏好拉取慢了也不让页面卡住，本地偏好已先应用
+    delay(800).then(start);
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
